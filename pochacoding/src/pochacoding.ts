@@ -75,11 +75,6 @@
         return this.state.get(target)!;
       }
   
-      private findByName(name: unknown): Target | null {
-        const n = String(name);
-        return runtime.targets.find((t: Target) => t.isSprite && !t.isStage && t.getName() === n) ?? null;
-      }
-  
       grabByName(args: { NAME: string }, util: { target: Target }) {
         const me = util.target;
         const other = this.findByName(args.NAME);

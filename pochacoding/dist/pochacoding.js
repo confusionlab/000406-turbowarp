@@ -61,10 +61,6 @@
                 // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
                 return this.state.get(target);
             }
-            findByName(name) {
-                const n = String(name);
-                return runtime.targets.find((t) => t.isSprite && !t.isStage && t.getName() === n) ?? null;
-            }
             grabByName(args, util) {
                 const me = util.target;
                 const other = this.findByName(args.NAME);
