@@ -94,10 +94,61 @@
         return this.state.get(target)!;
       }
   
+       // Check whether two rendered targets are touching. Prefer the renderer's
+       // pixel-accurate collision check; otherwise fall back to simple bounds
+       // overlap or a small distance threshold.
+       private areTouching(a: Target, b: Target): boolean {
+         try {
+           const r = runtime?.renderer;
+           const aId = a?.drawableID;
+           const bId = b?.drawableID;
+           if (r && aId != null && bId != null && typeof r.isTouchingDrawables === 'function') {
+             return !!r.isTouchingDrawables(aId, [bId]);
+           }
+         } catch (_err) {
+           // ignore and fall through to fallbacks
+         }
+
+         // Bounds overlap fallback
+         try {
+           const r = runtime?.renderer;
+           const aId = a?.drawableID;
+           const bId = b?.drawableID;
+           const getBounds = (id: number) =>
+             typeof r?.getBoundsForDrawable === 'function'
+               ? r.getBoundsForDrawable(id)
+               : typeof r?.getBounds === 'function'
+                 ? r.getBounds(id)
+                 : null;
+           if (r && aId != null && bId != null) {
+             const ba = getBounds(aId);
+             const bb = getBounds(bId);
+             if (ba && bb) {
+               const overlapsX = Math.max(ba.left, bb.left) <= Math.min(ba.right, bb.right);
+               const overlapsY = Math.max(ba.bottom, bb.bottom) <= Math.min(ba.top, bb.top);
+               return overlapsX && overlapsY;
+             }
+           }
+         } catch (_err) {
+           // ignore and fall through to final fallback
+         }
+ 
+         const ax = Number(a?.x ?? 0);
+         const ay = Number(a?.y ?? 0);
+         const bx = Number(b?.x ?? 0);
+         const by = Number(b?.y ?? 0);
+         const distance = Math.hypot(ax - bx, ay - by);
+         return distance < 10; // small threshold as a last resort
+       }
+
       grabByName(args: { NAME: string }, util: { target: Target }) {
         const me = util.target;
         const other = this.findByName(args.NAME);
-        if (!other || other === me) { console.warn('[grab] no target', args.NAME); return; }
+         if (!other || other === me) { console.warn('[grab] no target', args.NAME); return; }
+         if (!this.areTouching(me, other)) {
+           console.warn('[grab] cannot grab because not touching', { me: me.getName?.(), other: other.getName?.() });
+           return;
+         }
         const s = this.st(me);
         s.grabbed = other;
         s.dx = other.x - me.x;
