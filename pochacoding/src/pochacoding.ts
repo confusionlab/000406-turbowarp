@@ -23,13 +23,15 @@
       getInfo() {
         return {
           id: 'Pochacoding',
-          name: '2Pochacoding',
+          name: 'Pochacoding',
           blocks: [
             {
               opcode: 'grabByName',
               blockType: Scratch.BlockType.COMMAND,
               text: 'grab [NAME]',
-              arguments: { NAME: { type: Scratch.ArgumentType.STRING, menu: 'sprites' } }
+              arguments: {
+                NAME: { type: Scratch.ArgumentType.STRING, menu: 'sprites' }
+              }
             },
             { opcode: 'release', blockType: Scratch.BlockType.COMMAND, text: 'release' },
             { opcode: 'isGrabbing', blockType: Scratch.BlockType.BOOLEAN, text: 'is grabbing?' },
@@ -38,12 +40,33 @@
           menus: {
             sprites: {
               acceptReporters: true,
-              items: () => runtime.targets
-                .filter((t: Target) => t.isSprite && !t.isStage)
-                .map((t: Target) => t.getName())
+              items: () =>
+                runtime.targets
+                  .filter((t: Target) => t.isSprite && !t.isStage)
+                  .map((t: Target) => {
+                    const name = String(t.getName?.() ?? '');
+                    return [name, name] as [string, string]; // <- use tuple, not object
+                  })
             }
           }
         };
+      }
+      
+      private findByName(name: unknown): Target | null {
+        const n = String(name).trim();
+        if (!n) return null;
+        // exact match first
+        let res = runtime.targets.find(
+          (t: Target) => t.isSprite && !t.isStage && t.getName() === n
+        );
+        if (res) return res;
+        // fallback: case-insensitive match
+        const nl = n.toLowerCase();
+        return (
+          runtime.targets.find(
+            (t: Target) => t.isSprite && !t.isStage && t.getName().toLowerCase() === nl
+          ) ?? null
+        );
       }
   
       private st(target: Target): GrabState {

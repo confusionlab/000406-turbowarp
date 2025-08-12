@@ -16,13 +16,15 @@
             getInfo() {
                 return {
                     id: 'Pochacoding',
-                    name: '2Pochacoding',
+                    name: 'Pochacoding',
                     blocks: [
                         {
                             opcode: 'grabByName',
                             blockType: Scratch.BlockType.COMMAND,
                             text: 'grab [NAME]',
-                            arguments: { NAME: { type: Scratch.ArgumentType.STRING, menu: 'sprites' } }
+                            arguments: {
+                                NAME: { type: Scratch.ArgumentType.STRING, menu: 'sprites' }
+                            }
                         },
                         { opcode: 'release', blockType: Scratch.BlockType.COMMAND, text: 'release' },
                         { opcode: 'isGrabbing', blockType: Scratch.BlockType.BOOLEAN, text: 'is grabbing?' },
@@ -33,10 +35,25 @@
                             acceptReporters: true,
                             items: () => runtime.targets
                                 .filter((t) => t.isSprite && !t.isStage)
-                                .map((t) => t.getName())
+                                .map((t) => {
+                                const name = String(t.getName?.() ?? '');
+                                return [name, name]; // <- use tuple, not object
+                            })
                         }
                     }
                 };
+            }
+            findByName(name) {
+                const n = String(name).trim();
+                if (!n)
+                    return null;
+                // exact match first
+                let res = runtime.targets.find((t) => t.isSprite && !t.isStage && t.getName() === n);
+                if (res)
+                    return res;
+                // fallback: case-insensitive match
+                const nl = n.toLowerCase();
+                return (runtime.targets.find((t) => t.isSprite && !t.isStage && t.getName().toLowerCase() === nl) ?? null);
             }
             st(target) {
                 if (!this.state.has(target))
