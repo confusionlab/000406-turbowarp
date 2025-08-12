@@ -1,238 +1,95 @@
+import { GrabFeature } from './features/grab';
+import { JumpFeature } from './features/jump';
+import type { Feature } from './features/types';
+
 (function (Scratch) {
-    'use strict';
-  
-    if (!Scratch.extensions.unsandboxed || !Scratch.vm) {
-      throw new Error('Must run unsandboxed (load via local file/paste or localhost URL).');
-    }
-  
-    const runtime = Scratch.vm.runtime;
-  
-    type Target = any; // TurboWarp target type (simplified)
-    interface GrabState {
-      grabbed: Target | null;
-      dx: number;
-      dy: number;
-      // Jump animation state for the owner sprite (the block runner)
-      jumpActive?: boolean;
-      jumpStartMs?: number;
-      jumpDurationMs?: number;
-      jumpHeight?: number;
-      jumpBaseY?: number;
-    }
-  
-    class GrabExt {
-      private state = new WeakMap<Target, GrabState>();
-      private timer: number;
-  
-      constructor() {
-        this.timer = setInterval(() => this.tick(), 16) as unknown as number; // ~60fps
-        runtime.on('PROJECT_STOP_ALL', () => { this.state = new WeakMap(); });
-        console.log('[grab] TS init');
-      }
-  
-      getInfo() {
-        return {
-          id: 'Pochacoding',
-          name: 'Pochacoding',
-          blocks: [
-            {
-              opcode: 'grabByName',
-              blockType: Scratch.BlockType.COMMAND,
-              text: 'grab [NAME]',
-              arguments: {
-                NAME: { type: Scratch.ArgumentType.STRING, menu: 'sprites' }
-              }
-            },
-            {
-              opcode: 'jump',
-              blockType: Scratch.BlockType.COMMAND,
-              text: 'jump [HEIGHT] high for [DURATION] seconds',
-              arguments: {
-                HEIGHT: { type: Scratch.ArgumentType.NUMBER, defaultValue: 100 },
-                DURATION: { type: Scratch.ArgumentType.NUMBER, defaultValue: 1 }
-              }
-            },
-            { opcode: 'release', blockType: Scratch.BlockType.COMMAND, text: 'release' },
-            { opcode: 'isGrabbing', blockType: Scratch.BlockType.BOOLEAN, text: 'is grabbing?' },
-            { opcode: 'grabbedName', blockType: Scratch.BlockType.REPORTER, text: 'grabbed sprite name' }
-          ],
-          menus: {
-            sprites: {
-              acceptReporters: true,
-              items: () =>
-                runtime.targets
-                  .filter((t: Target) => t.isSprite && !t.isStage)
-                  .map((t: Target) => {
-                    const name = String(t.getName?.() ?? '');
-                    return [name, name] as [string, string]; // <- use tuple, not object
-                  })
-            }
+  'use strict';
+
+  if (!Scratch.extensions.unsandboxed || !Scratch.vm) {
+    throw new Error('Must run unsandboxed (load via local file/paste or localhost URL).');
+  }
+
+  const runtime = Scratch.vm.runtime;
+
+  class PochacodingExtension {
+    private features: Feature[] = [];
+    private opcodeToHandler: Record<string, (...args: any[]) => any> = {};
+    private timer: number | null = null;
+
+    constructor() {
+      // Initialize features with access to runtime
+      this.features = [
+        new JumpFeature(runtime),
+        new GrabFeature(runtime)
+      ];
+
+      // Map handlers
+      for (const feature of this.features) {
+        const handlers = feature.getHandlers();
+        for (const [opcode, handler] of Object.entries(handlers)) {
+          if (this.opcodeToHandler[opcode]) {
+            console.warn(`[pochacoding] duplicate opcode ${opcode} from feature ${feature.id}`);
           }
-        };
-      }
-      
-      private findByName(name: unknown): Target | null {
-        const n = String(name).trim();
-        if (!n) return null;
-        // exact match first
-        let res = runtime.targets.find(
-          (t: Target) => t.isSprite && !t.isStage && t.getName() === n
-        );
-        if (res) return res;
-        // fallback: case-insensitive match
-        const nl = n.toLowerCase();
-        return (
-          runtime.targets.find(
-            (t: Target) => t.isSprite && !t.isStage && t.getName().toLowerCase() === nl
-          ) ?? null
-        );
-      }
-  
-      private st(target: Target): GrabState {
-        if (!this.state.has(target)) this.state.set(target, { grabbed: null, dx: 0, dy: 0 });
-        // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
-        return this.state.get(target)!;
-      }
-  
-       // Check whether two rendered targets are touching. Prefer the renderer's
-       // pixel-accurate collision check; otherwise fall back to simple bounds
-       // overlap or a small distance threshold.
-       private areTouching(a: Target, b: Target): boolean {
-         try {
-           const r = runtime?.renderer;
-           const aId = a?.drawableID;
-           const bId = b?.drawableID;
-           if (r && aId != null && bId != null && typeof r.isTouchingDrawables === 'function') {
-             return !!r.isTouchingDrawables(aId, [bId]);
-           }
-         } catch (_err) {
-           // ignore and fall through to fallbacks
-         }
-
-         // Bounds overlap fallback
-         try {
-           const r = runtime?.renderer;
-           const aId = a?.drawableID;
-           const bId = b?.drawableID;
-           const getBounds = (id: number) =>
-             typeof r?.getBoundsForDrawable === 'function'
-               ? r.getBoundsForDrawable(id)
-               : typeof r?.getBounds === 'function'
-                 ? r.getBounds(id)
-                 : null;
-           if (r && aId != null && bId != null) {
-             const ba = getBounds(aId);
-             const bb = getBounds(bId);
-             if (ba && bb) {
-               const overlapsX = Math.max(ba.left, bb.left) <= Math.min(ba.right, bb.right);
-               const overlapsY = Math.max(ba.bottom, bb.bottom) <= Math.min(ba.top, bb.top);
-               return overlapsX && overlapsY;
-             }
-           }
-         } catch (_err) {
-           // ignore and fall through to final fallback
-         }
- 
-         const ax = Number(a?.x ?? 0);
-         const ay = Number(a?.y ?? 0);
-         const bx = Number(b?.x ?? 0);
-         const by = Number(b?.y ?? 0);
-         const distance = Math.hypot(ax - bx, ay - by);
-         return distance < 10; // small threshold as a last resort
-       }
-
-      grabByName(args: { NAME: string }, util: { target: Target }) {
-        const me = util.target;
-        const other = this.findByName(args.NAME);
-         if (!other || other === me) { console.warn('[grab] no target', args.NAME); return; }
-         if (!this.areTouching(me, other)) {
-           console.warn('[grab] cannot grab because not touching', { me: me.getName?.(), other: other.getName?.() });
-           return;
-         }
-        const s = this.st(me);
-        s.grabbed = other;
-        s.dx = other.x - me.x;
-        s.dy = other.y - me.y;
-        console.log('[grab] grabbing', { me: me.getName(), other: other.getName(), dx: s.dx, dy: s.dy });
-      }
-  
-      release(_args: unknown, util: { target: Target }) {
-        const s = this.st(util.target);
-        if (s.grabbed) console.log('[grab] release', s.grabbed.getName?.());
-        s.grabbed = null;
-      }
-  
-      isGrabbing(_args: unknown, util: { target: Target }) {
-        return !!this.st(util.target).grabbed;
-        // boolean block returns JS truthy; TurboWarp will coerce properly
-      }
-  
-      grabbedName(_args: unknown, util: { target: Target }) {
-        const g = this.st(util.target).grabbed;
-        return g ? g.getName() : '';
-      }
-  
-      // Animate the current sprite vertically following a smooth up-and-down curve
-      // that peaks at HEIGHT and lasts DURATION seconds. Returns a Promise so the
-      // script waits until the jump completes (like glide blocks).
-      jump(args: { HEIGHT: unknown; DURATION: unknown }, util: { target: Target }) {
-        const height = Math.max(0, Number(args.HEIGHT) || 0);
-        const durationSeconds = Math.max(0, Number(args.DURATION) || 0);
-        const durationMs = Math.floor(durationSeconds * 1000);
-        const me = util.target;
-
-        if (durationMs <= 0 || height === 0) {
-          // Nothing to animate; complete immediately
-          return;
-        }
-
-        const s = this.st(me);
-        s.jumpActive = true;
-        s.jumpStartMs = Date.now();
-        s.jumpDurationMs = durationMs;
-        s.jumpHeight = height;
-        s.jumpBaseY = me.y;
-
-        return new Promise<void>((resolve) => {
-          // Resolve after the duration. The tick will handle the animation frames.
-          setTimeout(() => resolve(), durationMs);
-        });
-      }
-
-      private tick() {
-        for (const me of runtime.targets as Target[]) {
-          if (!(me.isSprite && !me.isStage)) continue;
-          const s = this.state.get(me);
-          if (!s) continue;
-
-          // Handle jump animation for this sprite first so any grabbed sprite
-          // follows after the owner moves.
-          if (s.jumpActive && s.jumpStartMs && s.jumpDurationMs && s.jumpHeight != null && s.jumpBaseY != null) {
-            const now = Date.now();
-            const t = (now - s.jumpStartMs) / s.jumpDurationMs;
-            if (t >= 1) {
-              // End of jump; reset to base
-              me.setXY(me.x, s.jumpBaseY);
-              s.jumpActive = false;
-            } else if (t >= 0) {
-              // Smooth up and down with sine curve from 0 -> pi
-              const offset = Math.sin(Math.PI * t) * s.jumpHeight;
-              me.setXY(me.x, s.jumpBaseY + offset);
-            }
-          }
-
-          // If grabbing another sprite, keep it attached after we moved.
-          if (!s.grabbed) continue;
-          if (!runtime.targets.includes(s.grabbed)) { s.grabbed = null; continue; }
-  
-          const other = s.grabbed;
-          const tx = me.x + s.dx;
-          const ty = me.y + s.dy;
-          // debugger; // uncomment to pause each frame
-          other.setXY(tx, ty);
+          this.opcodeToHandler[opcode] = handler;
         }
       }
+
+      // lifecycle
+      runtime.on('PROJECT_STOP_ALL', () => {
+        for (const f of this.features) f.onProjectStopAll?.();
+      });
+
+      // tick loop ~60fps
+      this.timer = setInterval(() => this.tick(), 16) as unknown as number;
     }
-  
-    Scratch.extensions.register(new GrabExt());
-  })(Scratch);
+
+    private tick() {
+      // Tick order: movement first, then attachment. Ensure jump runs before grab.
+      for (const f of this.features) f.tick?.();
+    }
+
+    getInfo() {
+      const blocks = this.features.flatMap((f) => [
+        // Section header label for each feature
+        {
+          blockType: Scratch.BlockType.LABEL,
+          text: `${f.displayName}`
+        },
+        ...f.getBlocks()
+      ]);
+      const mergedMenus: Record<string, any> = {};
+      for (const f of this.features) {
+        const menus = f.getMenus?.();
+        if (!menus) continue;
+        for (const [name, def] of Object.entries(menus)) {
+          if (!mergedMenus[name]) mergedMenus[name] = def;
+        }
+      }
+      return {
+        id: 'Pochacoding',
+        name: 'Pochacoding',
+        blocks,
+        menus: mergedMenus
+      };
+    }
+
+    // Dynamic dispatch for all opcodes
+    // Scratch runtime will call functions named by opcode on this instance
+    // so we forward to the mapped handlers.
+    [key: string]: any;
+  }
+
+  const ext = new PochacodingExtension();
+
+  // Proxy to dispatch opcodes to handlers to satisfy Scratch's expectations
+  const handlerProxy = new Proxy(ext as any, {
+    get(target, prop) {
+      if (prop in target) return (target as any)[prop];
+      const handler = (ext as any).opcodeToHandler?.[String(prop)];
+      if (handler) return handler;
+      return undefined;
+    }
+  });
+
+  Scratch.extensions.register(handlerProxy);
+})(Scratch);
