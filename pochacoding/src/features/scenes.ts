@@ -156,6 +156,13 @@ export class ScenesFeature implements Feature {
         } catch (_e) {
           // ignore
         }
+        try {
+          // Restart scripts that would normally run (e.g., when green flag clicked)
+          // after being previously stopped when leaving the scene.
+          this.runtime.startHats && this.runtime.startHats('event_whenflagclicked', null, target);
+        } catch (_e) {
+          // ignore
+        }
         this.hiddenByScenes.delete(target);
       }
     }
