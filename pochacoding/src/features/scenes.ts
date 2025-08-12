@@ -3,7 +3,7 @@ type Target = any;
 import type { Feature } from './types';
 
 interface MembershipState {
-  scenes: Set<string>;
+  scenes: Set<number>;
 }
 
 /**
@@ -19,8 +19,7 @@ export class ScenesFeature implements Feature {
   public readonly displayName = 'Scenes';
 
   private runtime: any;
-  private currentScene: string = 'Default';
-  private scenes: Set<string> = new Set(['Default']);
+  private currentScene: number = 1;
   private membership = new WeakMap<Target, MembershipState>();
   private hiddenByScenes = new WeakSet<Target>();
 
@@ -36,19 +35,11 @@ export class ScenesFeature implements Feature {
         text: 'Current scene'
       },
       {
-        opcode: 'createScene',
-        blockType: Scratch.BlockType.COMMAND,
-        text: 'create scene [NAME]',
-        arguments: {
-          NAME: { type: Scratch.ArgumentType.STRING, defaultValue: 'New Scene' }
-        }
-      },
-      {
         opcode: 'addToScene',
         blockType: Scratch.BlockType.COMMAND,
         text: 'add to scene [SCENE]',
         arguments: {
-          SCENE: { type: Scratch.ArgumentType.STRING, menu: 'scenes' }
+          SCENE: { type: Scratch.ArgumentType.NUMBER, menu: 'scenes' }
         }
       },
       {
@@ -56,7 +47,7 @@ export class ScenesFeature implements Feature {
         blockType: Scratch.BlockType.COMMAND,
         text: 'change scene to [SCENE]',
         arguments: {
-          SCENE: { type: Scratch.ArgumentType.STRING, menu: 'scenes' }
+          SCENE: { type: Scratch.ArgumentType.NUMBER, menu: 'scenes' }
         }
       }
     ];
@@ -67,9 +58,21 @@ export class ScenesFeature implements Feature {
       scenes: {
         acceptReporters: true,
         items: () => {
-          const list = Array.from(this.scenes);
-          if (list.length === 0) list.push('Default');
-          return list.map((name) => [name, name] as [string, string]);
+          // Collect known scene indices from membership and current scene
+          const indices = new Set<number>();
+          indices.add(this.currentScene);
+          try {
+            for (const t of this.runtime.targets as Target[]) {
+              if (!(t && t.isSprite && !t.isStage)) continue;
+              const state = this.membership.get(t);
+              if (!state) continue;
+              for (const s of state.scenes) indices.add(s);
+            }
+          } catch (_e) { /* ignore */ }
+          // Ensure a sensible default range [1..20]
+          for (let i = 1; i <= 20; i++) indices.add(i);
+          const list = Array.from(indices).sort((a, b) => a - b);
+          return list.map((n) => [String(n), String(n)] as [string, string]);
         }
       }
     };
@@ -78,7 +81,6 @@ export class ScenesFeature implements Feature {
   getHandlers() {
     return {
       currentScene: () => this.currentScene,
-      createScene: (args: { NAME: unknown }) => this.createScene(args),
       addToScene: (args: { SCENE: unknown }, util: { target: Target }) => this.addToScene(args, util),
       changeSceneTo: (args: { SCENE: unknown }) => this.changeSceneTo(args)
     };
@@ -91,33 +93,27 @@ export class ScenesFeature implements Feature {
 
   private ensureMembership(target: Target): MembershipState {
     if (!this.membership.has(target)) {
-      this.membership.set(target, { scenes: new Set<string>() });
+      this.membership.set(target, { scenes: new Set<number>() });
     }
     // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
     return this.membership.get(target)!;
   }
 
-  private normalizeSceneName(name: unknown): string {
-    const n = String(name ?? '').trim();
-    return n || 'Default';
-  }
-
-  private createScene(args: { NAME: unknown }) {
-    const name = this.normalizeSceneName(args.NAME);
-    this.scenes.add(name);
+  private normalizeSceneIndex(value: unknown): number {
+    let n = Math.floor(Number(value));
+    if (!Number.isFinite(n) || n <= 0) n = 1;
+    return n;
   }
 
   private addToScene(args: { SCENE: unknown }, util: { target: Target }) {
-    const scene = this.normalizeSceneName(args.SCENE);
-    this.scenes.add(scene);
+    const scene = this.normalizeSceneIndex(args.SCENE);
     const state = this.ensureMembership(util.target);
     state.scenes.add(scene);
     this.applySceneRuleForTarget(util.target);
   }
 
   private changeSceneTo(args: { SCENE: unknown }) {
-    const scene = this.normalizeSceneName(args.SCENE);
-    this.scenes.add(scene);
+    const scene = this.normalizeSceneIndex(args.SCENE);
     this.currentScene = scene;
     this.applySceneRules();
   }

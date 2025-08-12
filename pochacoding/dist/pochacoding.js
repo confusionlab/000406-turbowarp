@@ -239,8 +239,7 @@
         constructor(runtime) {
             this.id = 'scenes';
             this.displayName = 'Scenes';
-            this.currentScene = 'Default';
-            this.scenes = new Set(['Default']);
+            this.currentScene = 1;
             this.membership = new WeakMap();
             this.hiddenByScenes = new WeakSet();
             this.runtime = runtime;
@@ -253,19 +252,11 @@
                     text: 'Current scene'
                 },
                 {
-                    opcode: 'createScene',
-                    blockType: Scratch.BlockType.COMMAND,
-                    text: 'create scene [NAME]',
-                    arguments: {
-                        NAME: { type: Scratch.ArgumentType.STRING, defaultValue: 'New Scene' }
-                    }
-                },
-                {
                     opcode: 'addToScene',
                     blockType: Scratch.BlockType.COMMAND,
                     text: 'add to scene [SCENE]',
                     arguments: {
-                        SCENE: { type: Scratch.ArgumentType.STRING, menu: 'scenes' }
+                        SCENE: { type: Scratch.ArgumentType.NUMBER, menu: 'scenes' }
                     }
                 },
                 {
@@ -273,7 +264,7 @@
                     blockType: Scratch.BlockType.COMMAND,
                     text: 'change scene to [SCENE]',
                     arguments: {
-                        SCENE: { type: Scratch.ArgumentType.STRING, menu: 'scenes' }
+                        SCENE: { type: Scratch.ArgumentType.NUMBER, menu: 'scenes' }
                     }
                 }
             ];
@@ -283,10 +274,26 @@
                 scenes: {
                     acceptReporters: true,
                     items: () => {
-                        const list = Array.from(this.scenes);
-                        if (list.length === 0)
-                            list.push('Default');
-                        return list.map((name) => [name, name]);
+                        // Collect known scene indices from membership and current scene
+                        const indices = new Set();
+                        indices.add(this.currentScene);
+                        try {
+                            for (const t of this.runtime.targets) {
+                                if (!(t && t.isSprite && !t.isStage))
+                                    continue;
+                                const state = this.membership.get(t);
+                                if (!state)
+                                    continue;
+                                for (const s of state.scenes)
+                                    indices.add(s);
+                            }
+                        }
+                        catch (_e) { /* ignore */ }
+                        // Ensure a sensible default range [1..20]
+                        for (let i = 1; i <= 20; i++)
+                            indices.add(i);
+                        const list = Array.from(indices).sort((a, b) => a - b);
+                        return list.map((n) => [String(n), String(n)]);
                     }
                 }
             };
@@ -294,7 +301,6 @@
         getHandlers() {
             return {
                 currentScene: () => this.currentScene,
-                createScene: (args) => this.createScene(args),
                 addToScene: (args, util) => this.addToScene(args, util),
                 changeSceneTo: (args) => this.changeSceneTo(args)
             };
@@ -310,24 +316,20 @@
             // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
             return this.membership.get(target);
         }
-        normalizeSceneName(name) {
-            const n = String(name ?? '').trim();
-            return n || 'Default';
-        }
-        createScene(args) {
-            const name = this.normalizeSceneName(args.NAME);
-            this.scenes.add(name);
+        normalizeSceneIndex(value) {
+            let n = Math.floor(Number(value));
+            if (!Number.isFinite(n) || n <= 0)
+                n = 1;
+            return n;
         }
         addToScene(args, util) {
-            const scene = this.normalizeSceneName(args.SCENE);
-            this.scenes.add(scene);
+            const scene = this.normalizeSceneIndex(args.SCENE);
             const state = this.ensureMembership(util.target);
             state.scenes.add(scene);
             this.applySceneRuleForTarget(util.target);
         }
         changeSceneTo(args) {
-            const scene = this.normalizeSceneName(args.SCENE);
-            this.scenes.add(scene);
+            const scene = this.normalizeSceneIndex(args.SCENE);
             this.currentScene = scene;
             this.applySceneRules();
         }
