@@ -1,5 +1,6 @@
 import { GrabFeature } from './features/grab';
 import { JumpFeature } from './features/jump';
+import { ScenesFeature } from './features/scenes';
 import type { Feature } from './features/types';
 
 (function (Scratch) {
@@ -19,6 +20,7 @@ import type { Feature } from './features/types';
     constructor() {
       // Initialize features with access to runtime
       this.features = [
+        new ScenesFeature(runtime),
         new JumpFeature(runtime),
         new GrabFeature(runtime)
       ];

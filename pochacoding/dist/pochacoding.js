@@ -227,6 +227,157 @@
         }
     }
 
+    /**
+     * Scenes feature
+     * - Global current scene string
+     * - Scenes list the user can create
+     * - Assign sprites to one or more scenes via command blocks
+     * - When a sprite is not in the current scene, it is hidden and its scripts are stopped
+     * - When a sprite's assigned scenes include the current scene, it is shown again
+     */
+    class ScenesFeature {
+        constructor(runtime) {
+            this.id = 'scenes';
+            this.displayName = 'Scenes';
+            this.currentScene = 'Default';
+            this.scenes = new Set(['Default']);
+            this.membership = new WeakMap();
+            this.hiddenByScenes = new WeakSet();
+            this.runtime = runtime;
+        }
+        getBlocks() {
+            return [
+                {
+                    opcode: 'currentScene',
+                    blockType: Scratch.BlockType.REPORTER,
+                    text: 'Current scene'
+                },
+                {
+                    opcode: 'createScene',
+                    blockType: Scratch.BlockType.COMMAND,
+                    text: 'create scene [NAME]',
+                    arguments: {
+                        NAME: { type: Scratch.ArgumentType.STRING, defaultValue: 'New Scene' }
+                    }
+                },
+                {
+                    opcode: 'addToScene',
+                    blockType: Scratch.BlockType.COMMAND,
+                    text: 'add to scene [SCENE]',
+                    arguments: {
+                        SCENE: { type: Scratch.ArgumentType.STRING, menu: 'scenes' }
+                    }
+                },
+                {
+                    opcode: 'changeSceneTo',
+                    blockType: Scratch.BlockType.COMMAND,
+                    text: 'change scene to [SCENE]',
+                    arguments: {
+                        SCENE: { type: Scratch.ArgumentType.STRING, menu: 'scenes' }
+                    }
+                }
+            ];
+        }
+        getMenus() {
+            return {
+                scenes: {
+                    acceptReporters: true,
+                    items: () => {
+                        const list = Array.from(this.scenes);
+                        if (list.length === 0)
+                            list.push('Default');
+                        return list.map((name) => [name, name]);
+                    }
+                }
+            };
+        }
+        getHandlers() {
+            return {
+                currentScene: () => this.currentScene,
+                createScene: (args) => this.createScene(args),
+                addToScene: (args, util) => this.addToScene(args, util),
+                changeSceneTo: (args) => this.changeSceneTo(args)
+            };
+        }
+        onProjectStopAll() {
+            // Keep scenes and current scene; clear visibility enforcement
+            this.hiddenByScenes = new WeakSet();
+        }
+        ensureMembership(target) {
+            if (!this.membership.has(target)) {
+                this.membership.set(target, { scenes: new Set() });
+            }
+            // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
+            return this.membership.get(target);
+        }
+        normalizeSceneName(name) {
+            const n = String(name ?? '').trim();
+            return n || 'Default';
+        }
+        createScene(args) {
+            const name = this.normalizeSceneName(args.NAME);
+            this.scenes.add(name);
+        }
+        addToScene(args, util) {
+            const scene = this.normalizeSceneName(args.SCENE);
+            this.scenes.add(scene);
+            const state = this.ensureMembership(util.target);
+            state.scenes.add(scene);
+            this.applySceneRuleForTarget(util.target);
+        }
+        changeSceneTo(args) {
+            const scene = this.normalizeSceneName(args.SCENE);
+            this.scenes.add(scene);
+            this.currentScene = scene;
+            this.applySceneRules();
+        }
+        applySceneRules() {
+            for (const t of this.runtime.targets) {
+                if (!(t && t.isSprite && !t.isStage))
+                    continue;
+                this.applySceneRuleForTarget(t);
+            }
+        }
+        applySceneRuleForTarget(target) {
+            const state = this.membership.get(target);
+            const isRestricted = !!state && state.scenes.size > 0;
+            const shouldBeVisible = !isRestricted || state.scenes.has(this.currentScene);
+            if (!shouldBeVisible) {
+                if (!this.hiddenByScenes.has(target)) {
+                    try {
+                        target.setVisible(false);
+                    }
+                    catch (_e) {
+                        // ignore
+                    }
+                    try {
+                        // Stop all running scripts for this target while hidden
+                        this.runtime.stopForTarget?.(target);
+                    }
+                    catch (_e) {
+                        // ignore
+                    }
+                    this.hiddenByScenes.add(target);
+                }
+            }
+            else {
+                if (this.hiddenByScenes.has(target)) {
+                    try {
+                        target.setVisible(true);
+                    }
+                    catch (_e) {
+                        // ignore
+                    }
+                    this.hiddenByScenes.delete(target);
+                }
+            }
+        }
+        tick() {
+            // Enforce visibility in case targets are added/removed at runtime
+            this.applySceneRules();
+        }
+    }
+
     (function (Scratch) {
         if (!Scratch.extensions.unsandboxed || !Scratch.vm) {
             throw new Error('Must run unsandboxed (load via local file/paste or localhost URL).');
@@ -239,6 +390,7 @@
                 this.timer = null;
                 // Initialize features with access to runtime
                 this.features = [
+                    new ScenesFeature(runtime),
                     new JumpFeature(runtime),
                     new GrabFeature(runtime)
                 ];
