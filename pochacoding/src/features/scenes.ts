@@ -23,6 +23,7 @@ export class ScenesFeature implements Feature {
   private membership = new Map<string, MembershipState>();
   private hiddenByScenes = new WeakSet<Target>();
   private enforcementDisabledUntilMs: number | null = null;
+  private lastStartedScene: number | null = null;
 
   constructor(runtime: any) {
     this.runtime = runtime;
@@ -30,6 +31,14 @@ export class ScenesFeature implements Feature {
 
   getBlocks() {
     return [
+      {
+        opcode: 'whenSceneStarts',
+        blockType: Scratch.BlockType.HAT,
+        text: 'when scene [SCENE] starts',
+        arguments: {
+          SCENE: { type: Scratch.ArgumentType.STRING, menu: 'sceneOptions' }
+        }
+      },
       {
         opcode: 'currentScene',
         blockType: Scratch.BlockType.REPORTER,
@@ -56,6 +65,25 @@ export class ScenesFeature implements Feature {
 
   getMenus() {
     return {
+      sceneOptions: {
+        acceptReporters: false,
+        items: () => {
+          const indices = new Set<number>();
+          indices.add(this.currentScene);
+          try {
+            for (const t of this.runtime.targets as Target[]) {
+              if (!(t && t.isSprite && !t.isStage)) continue;
+              const key = this.getTargetKey(t);
+              const state = this.membership.get(key);
+              if (!state) continue;
+              for (const s of state.scenes) indices.add(s);
+            }
+          } catch (_e) { /* ignore */ }
+          for (let i = 1; i <= 20; i++) indices.add(i);
+          const list = Array.from(indices).sort((a, b) => a - b);
+          return list.map((n) => [String(n), String(n)] as [string, string]);
+        }
+      },
       scenes: {
         acceptReporters: true,
         items: () => {
@@ -82,6 +110,18 @@ export class ScenesFeature implements Feature {
 
   getHandlers() {
     return {
+      // Hat predicate: only run if this sprite should react to the most recently started scene
+      whenSceneStarts: (args: { SCENE: unknown }, util: { target: Target }) => {
+        const started = this.lastStartedScene;
+        if (started == null) return false;
+        const desired = this.normalizeSceneIndex(args.SCENE);
+        if (desired !== started) return false;
+        const key = this.getTargetKey(util.target);
+        const state = this.membership.get(key);
+        const isRestricted = !!state && state.scenes.size > 0;
+        const shouldReact = !isRestricted || state!.scenes.has(started);
+        return shouldReact;
+      },
       currentScene: () => this.currentScene,
       addToScene: (args: { SCENE: unknown }, util: { target: Target }) => this.addToScene(args, util),
       changeSceneTo: (args: { SCENE: unknown }) => this.changeSceneTo(args)
@@ -195,6 +235,13 @@ export class ScenesFeature implements Feature {
     const scene = this.normalizeSceneIndex(args.SCENE);
     this.currentScene = scene;
     this.applySceneRules();
+    // Record started scene and trigger hats globally next tick
+    this.lastStartedScene = scene;
+    setTimeout(() => {
+      try {
+        this.runtime.startHats && this.runtime.startHats('Pochacoding_whenSceneStarts');
+      } catch (_e) { /* ignore */ }
+    }, 0);
   }
 
   private applySceneRules() {
@@ -232,11 +279,12 @@ export class ScenesFeature implements Feature {
         } catch (_e) {
           // ignore
         }
-        // Do NOT trigger when-flag-clicked here; entering a scene is not a project start
         this.hiddenByScenes.delete(target);
       }
     }
   }
+
+  // removed per-target firing; handled via global hat trigger above
 
   tick() {
     // Skip enforcement briefly at run start so all sprites can initialize

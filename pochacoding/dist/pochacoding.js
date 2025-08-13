@@ -243,10 +243,19 @@
             this.membership = new Map();
             this.hiddenByScenes = new WeakSet();
             this.enforcementDisabledUntilMs = null;
+            this.lastStartedScene = null;
             this.runtime = runtime;
         }
         getBlocks() {
             return [
+                {
+                    opcode: 'whenSceneStarts',
+                    blockType: Scratch.BlockType.HAT,
+                    text: 'when scene [SCENE] starts',
+                    arguments: {
+                        SCENE: { type: Scratch.ArgumentType.STRING, menu: 'sceneOptions' }
+                    }
+                },
                 {
                     opcode: 'currentScene',
                     blockType: Scratch.BlockType.REPORTER,
@@ -272,6 +281,30 @@
         }
         getMenus() {
             return {
+                sceneOptions: {
+                    acceptReporters: false,
+                    items: () => {
+                        const indices = new Set();
+                        indices.add(this.currentScene);
+                        try {
+                            for (const t of this.runtime.targets) {
+                                if (!(t && t.isSprite && !t.isStage))
+                                    continue;
+                                const key = this.getTargetKey(t);
+                                const state = this.membership.get(key);
+                                if (!state)
+                                    continue;
+                                for (const s of state.scenes)
+                                    indices.add(s);
+                            }
+                        }
+                        catch (_e) { /* ignore */ }
+                        for (let i = 1; i <= 20; i++)
+                            indices.add(i);
+                        const list = Array.from(indices).sort((a, b) => a - b);
+                        return list.map((n) => [String(n), String(n)]);
+                    }
+                },
                 scenes: {
                     acceptReporters: true,
                     items: () => {
@@ -302,6 +335,20 @@
         }
         getHandlers() {
             return {
+                // Hat predicate: only run if this sprite should react to the most recently started scene
+                whenSceneStarts: (args, util) => {
+                    const started = this.lastStartedScene;
+                    if (started == null)
+                        return false;
+                    const desired = this.normalizeSceneIndex(args.SCENE);
+                    if (desired !== started)
+                        return false;
+                    const key = this.getTargetKey(util.target);
+                    const state = this.membership.get(key);
+                    const isRestricted = !!state && state.scenes.size > 0;
+                    const shouldReact = !isRestricted || state.scenes.has(started);
+                    return shouldReact;
+                },
                 currentScene: () => this.currentScene,
                 addToScene: (args, util) => this.addToScene(args, util),
                 changeSceneTo: (args) => this.changeSceneTo(args)
@@ -415,6 +462,14 @@
             const scene = this.normalizeSceneIndex(args.SCENE);
             this.currentScene = scene;
             this.applySceneRules();
+            // Record started scene and trigger hats globally next tick
+            this.lastStartedScene = scene;
+            setTimeout(() => {
+                try {
+                    this.runtime.startHats && this.runtime.startHats('Pochacoding_whenSceneStarts');
+                }
+                catch (_e) { /* ignore */ }
+            }, 0);
         }
         applySceneRules() {
             for (const t of this.runtime.targets) {
@@ -454,11 +509,11 @@
                     catch (_e) {
                         // ignore
                     }
-                    // Do NOT trigger when-flag-clicked here; entering a scene is not a project start
                     this.hiddenByScenes.delete(target);
                 }
             }
         }
+        // removed per-target firing; handled via global hat trigger above
         tick() {
             // Skip enforcement briefly at run start so all sprites can initialize
             if (this.enforcementDisabledUntilMs && Date.now() < this.enforcementDisabledUntilMs)
