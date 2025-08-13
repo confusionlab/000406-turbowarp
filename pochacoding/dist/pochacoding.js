@@ -262,6 +262,16 @@
                     text: 'Current scene'
                 },
                 {
+                    opcode: 'nextScene',
+                    blockType: Scratch.BlockType.COMMAND,
+                    text: 'next scene'
+                },
+                {
+                    opcode: 'previousScene',
+                    blockType: Scratch.BlockType.COMMAND,
+                    text: 'previous scene'
+                },
+                {
                     opcode: 'addToScene',
                     blockType: Scratch.BlockType.COMMAND,
                     text: 'add to scene [SCENE]',
@@ -350,6 +360,8 @@
                     return shouldReact;
                 },
                 currentScene: () => this.currentScene,
+                nextScene: () => this.changeSceneTo({ SCENE: this.currentScene + 1 }),
+                previousScene: () => this.changeSceneTo({ SCENE: Math.max(1, this.currentScene - 1) }),
                 addToScene: (args, util) => this.addToScene(args, util),
                 changeSceneTo: (args) => this.changeSceneTo(args)
             };
