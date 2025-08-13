@@ -5,6 +5,8 @@ export interface Feature {
   getMenus?(): Record<string, any> | undefined;
   getHandlers(): Record<string, (...args: any[]) => any>;
   tick?(): void;
+  onBeforeGreenFlag?(): void;
+  onProjectRunStart?(): void;
   onProjectStopAll?(): void;
 }
 

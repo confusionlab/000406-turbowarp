@@ -20,8 +20,9 @@ export class ScenesFeature implements Feature {
 
   private runtime: any;
   private currentScene: number = 1;
-  private membership = new WeakMap<Target, MembershipState>();
+  private membership = new Map<string, MembershipState>();
   private hiddenByScenes = new WeakSet<Target>();
+  private enforcementDisabledUntilMs: number | null = null;
 
   constructor(runtime: any) {
     this.runtime = runtime;
@@ -64,7 +65,8 @@ export class ScenesFeature implements Feature {
           try {
             for (const t of this.runtime.targets as Target[]) {
               if (!(t && t.isSprite && !t.isStage)) continue;
-              const state = this.membership.get(t);
+              const key = this.getTargetKey(t);
+              const state = this.membership.get(key);
               if (!state) continue;
               for (const s of state.scenes) indices.add(s);
             }
@@ -91,12 +93,83 @@ export class ScenesFeature implements Feature {
     this.hiddenByScenes = new WeakSet();
   }
 
+  public debugLogSceneAssignments() {
+    const rows: Array<{ name: string; scenes: number[]; isInCurrent: boolean }> = [];
+    try {
+      for (const t of this.runtime.targets as Target[]) {
+        if (!(t && t.isSprite && !t.isStage)) continue;
+        const key = this.getTargetKey(t);
+        const state = this.membership.get(key);
+        const scenes = state ? Array.from(state.scenes).sort((a, b) => a - b) : [];
+        const name = (t.getName && t.getName()) || (t.sprite && t.sprite.name) || '(unknown)';
+        rows.push({ name, scenes, isInCurrent: scenes.includes(this.currentScene) });
+      }
+    } catch (_e) { /* ignore */ }
+    // Pretty-print
+    // eslint-disable-next-line no-console
+    console.group('[Scenes] Assignments');
+    for (const r of rows) {
+      // eslint-disable-next-line no-console
+      console.log(`${r.name}: [${r.scenes.join(', ')}]${r.isInCurrent ? ' (in current)' : ''}`);
+    }
+    // eslint-disable-next-line no-console
+    console.groupEnd();
+    return rows;
+  }
+
+  onProjectRunStart() {
+    // Allow one short tick for all sprites' when-flag-clicked init to run
+    this.enforcementDisabledUntilMs = Date.now() + 50;
+  }
+
+  onBeforeGreenFlag() {
+    // Ensure deletion happens strictly before hats run
+    try {
+      const removed: Array<{ name: string; scenes: number[] }> = [];
+      for (const t of this.runtime.targets as Target[]) {
+        if (!(t && t.isSprite && !t.isStage)) continue;
+        const key = this.getTargetKey(t);
+        const state = this.membership.get(key);
+        if (state && state.scenes.size > 0) {
+          const name = (t.getName && t.getName()) || (t.sprite && t.sprite.name) || '(unknown)';
+          removed.push({ name, scenes: Array.from(state.scenes).sort((a, b) => a - b) });
+        }
+      }
+      if (removed.length > 0) {
+        // eslint-disable-next-line no-console
+        console.group('[Scenes] Clearing assignments on green flag');
+        for (const r of removed) {
+          // eslint-disable-next-line no-console
+          console.log(`Removed assignments: ${r.name}: [${r.scenes.join(', ')}]`);
+        }
+        // eslint-disable-next-line no-console
+        console.groupEnd();
+      } else {
+        // eslint-disable-next-line no-console
+        console.log('[Scenes] No assignments to clear on green flag');
+      }
+    } catch (_e) { /* ignore */ }
+    this.membership = new Map();
+    this.hiddenByScenes = new WeakSet();
+  }
+
+  private getTargetKey(target: Target): string {
+    // Prefer stable IDs; fall back to name
+    const spriteId = target && target.sprite && target.sprite.id;
+    if (spriteId) return String(spriteId);
+    const targetId = target && target.id;
+    if (targetId) return String(targetId);
+    const name = (target && target.getName && target.getName()) || (target && target.sprite && target.sprite.name);
+    return `name:${String(name || '(unknown)')}`;
+  }
+
   private ensureMembership(target: Target): MembershipState {
-    if (!this.membership.has(target)) {
-      this.membership.set(target, { scenes: new Set<number>() });
+    const key = this.getTargetKey(target);
+    if (!this.membership.has(key)) {
+      this.membership.set(key, { scenes: new Set<number>() });
     }
     // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
-    return this.membership.get(target)!;
+    return this.membership.get(key)!;
   }
 
   private normalizeSceneIndex(value: unknown): number {
@@ -109,6 +182,12 @@ export class ScenesFeature implements Feature {
     const scene = this.normalizeSceneIndex(args.SCENE);
     const state = this.ensureMembership(util.target);
     state.scenes.add(scene);
+    try {
+      const name = (util.target.getName && util.target.getName()) || (util.target.sprite && util.target.sprite.name) || '(unknown)';
+      const scenesNow = Array.from(state.scenes).sort((a, b) => a - b);
+      // eslint-disable-next-line no-console
+      console.log(`[Scenes] Added assignment: ${name} -> scene ${scene}. Now: [${scenesNow.join(', ')}]`);
+    } catch (_e) { /* ignore */ }
     this.applySceneRuleForTarget(util.target);
   }
 
@@ -126,7 +205,8 @@ export class ScenesFeature implements Feature {
   }
 
   private applySceneRuleForTarget(target: Target) {
-    const state = this.membership.get(target);
+    const key = this.getTargetKey(target);
+    const state = this.membership.get(key);
     const isRestricted = !!state && state.scenes.size > 0;
     const shouldBeVisible = !isRestricted || state!.scenes.has(this.currentScene);
 
@@ -152,19 +232,16 @@ export class ScenesFeature implements Feature {
         } catch (_e) {
           // ignore
         }
-        try {
-          // Restart scripts that would normally run (e.g., when green flag clicked)
-          // after being previously stopped when leaving the scene.
-          this.runtime.startHats && this.runtime.startHats('event_whenflagclicked', null, target);
-        } catch (_e) {
-          // ignore
-        }
+        // Do NOT trigger when-flag-clicked here; entering a scene is not a project start
         this.hiddenByScenes.delete(target);
       }
     }
   }
 
   tick() {
+    // Skip enforcement briefly at run start so all sprites can initialize
+    if (this.enforcementDisabledUntilMs && Date.now() < this.enforcementDisabledUntilMs) return;
+    this.enforcementDisabledUntilMs = null;
     // Enforce visibility in case targets are added/removed at runtime
     this.applySceneRules();
   }
